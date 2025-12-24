@@ -1,13 +1,15 @@
 import heapq
+from typing import List, Tuple, Optional, cast
+import numpy as np
 
-def a_star_search(grid, start, goal):
+def a_star_search(grid: np.ndarray, start: Tuple[int, int], goal: Tuple[int, int]) -> Optional[List[Tuple[int, int]]]:
     """
     Modified A* algorithm for Project Jal-Drishti.
     Calculates path based on cumulative 'Cost Weights'.
     """
     rows, cols = grid.shape
     # Priority queue for A* (cost, current_node)
-    open_set = []
+    open_set: List[Tuple[float, Tuple[int, int]]] = []
     heapq.heappush(open_set, (0, start))
     
     # Track where we came from and the current cost to reach each cell
@@ -20,10 +22,10 @@ def a_star_search(grid, start, goal):
 
         if current == goal:
             # Reconstruct the path if we reached the end
-            path = []
+            path: List[Tuple[int, int]] = []
             while current in came_from:
                 path.append(current)
-                current = came_from[current]
+                current = cast(Tuple[int, int], came_from[current])
             return path[::-1]
 
         # Check all 8 directions (including diagonals for sea travel)
