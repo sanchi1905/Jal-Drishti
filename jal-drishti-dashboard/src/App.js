@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { MapContainer, TileLayer, Polyline, Marker, Popup, Circle } from 'react-leaflet';
+import { MapContainer, TileLayer, Polyline, Marker, Popup, Circle, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import './App.css';
@@ -12,53 +12,174 @@ L.Icon.Default.mergeOptions({
   shadowUrl: require('leaflet/dist/images/marker-shadow.png'),
 });
 
+const API_BASE = 'http://localhost:5000/api';
+
+function MapClickHandler({ onMapClick }) {
+  useMapEvents({
+    click: (e) => {
+      onMapClick(e.latlng);
+    },
+  });
+  return null;
+}
+
 function App() {
   const [routeData, setRouteData] = useState(null);
   const [riskProfile, setRiskProfile] = useState('safety-first');
   const [showHeatmap, setShowHeatmap] = useState(true);
   const [alerts, setAlerts] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [comparison, setComparison] = useState(null);
+  const [showComparison, setShowComparison] = useState(false);
+  const [customStart, setCustomStart] = useState(null);
+  const [customGoal, setCustomGoal] = useState(null);
+  const [waypointMode, setWaypointMode] = useState(false);
 
-  // Map center for Arabian Sea region
-  const mapCenter = [17.5, 67.5];  // Center of the Arabian Sea (10-25°N, 60-75°E)
-  
-  // Sample route data (in real implementation, this comes from backend)
-  const sampleRoute = {
-    path: [
-      [10.0, 60.0],   // Start: Bottom-left of Arabian Sea
-      [11.5, 61.5],
-      [13.0, 63.0],
-      [15.0, 65.0],
-      [17.0, 67.5],
-      [19.0, 70.0],
-      [21.5, 72.5],
-      [25.0, 75.0],   // End: Top-right of Arabian Sea
-    ],
-    threats: [
-      { position: [14.0, 64.0], type: 'Rogue Vessel', severity: 'high' },
-      { position: [20.0, 71.0], type: 'Piracy Zone', severity: 'medium' },
-    ],
-    storms: [
-      { position: [16.5, 67.0], radius: 50000, intensity: 'Sea State 6' },
-    ],
-  };
+  const mapCenter = [17.5, 67.5];
 
+  // Fetch route from backend on component mount
   useEffect(() => {
-    // Simulate loading route data
-    setTimeout(() => {
-      setRouteData(sampleRoute);
-    }, 1000);
+    fetchRouteFromBackend('safety-first');
   }, []);
 
-  const fetchRoute = async (profile) => {
+  const fetchRouteFromBackend = async (profile) => {
     setLoading(true);
     setRiskProfile(profile);
     
-    // Simulate API call to Python backend
-    setTimeout(() => {
-      addAlert(`Route recalculated for ${profile.toUpperCase()} mode`);
-      setLoading(false);
-    }, 1500);
+    try {
+      const response = await fetch(`${API_BASE}/route`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          risk_profile: profile,
+          start: [0, 0],
+          goal: [99, 99]
+        })
+      });
+      
+      const data = await response.json();
+      
+      if (data.status === 'success') {
+        setRouteData(data);
+        addAlert(`✓ Route calculated in ${data.calc_time_ms}ms for ${profile.toUpperCase()} mode`);
+      } else {
+        addAlert(`✗ Error: ${data.message}`);
+      }
+    } catch (error) {
+      console.error('API Error:', error);
+      addAlert('✗ Backend connection failed. Using sample data.');
+      // Fallback to sample data
+      setRouteData({
+        path: [[10.0, 60.0], [13.0, 63.0], [17.0, 67.5], [21.5, 72.5], [25.0, 75.0]],
+        waypoints: 5,
+        distance_nm: 450,
+        fuel_cost_inr: 8100000,
+        estimated_time_hours: 25,
+        calc_time_ms: 0,
+        threats: [{ position: [14.0, 64.0], type: 'Rogue Vessel', severity: 'high' }],
+        storms: [{ position: [16.5, 67.0], radius: 50000, intensity: 'Sea State 6' }]
+      });
+    }
+    
+    setLoading(false);
+  };
+
+  const compareAllRoutes = async () => {
+    setLoading(true);
+    addAlert('🔄 Comparing all risk profiles...');
+    
+    try {
+      const response = await fetch(`${API_BASE}/route/compare`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          start: [0, 0],
+          goal: [99, 99]
+        })
+      });
+      
+      const data = await response.json();
+      
+      if (data.status === 'success') {
+        setComparison(data.routes);
+        setShowComparison(true);
+        addAlert('✓ Route comparison complete');
+      }
+    } catch (error) {
+      addAlert('✗ Comparison failed');
+    }
+    
+    setLoading(false);
+  };
+
+  const exportRoute = async (format) => {
+    if (!routeData || !routeData.path) return;
+    
+    try {
+      const response = await fetch(`${API_BASE}/route/export`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path: routeData.path,
+          format: format
+        })
+      });
+      
+      const data = await response.json();
+      
+      if (data.status === 'success') {
+        const blob = new Blob([data.data], { type: 'text/plain' });
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = data.filename;
+        a.click();
+        addAlert(`✓ Route exported as ${format.toUpperCase()}`);
+      }
+    } catch (error) {
+      addAlert('✗ Export failed');
+    }
+  };
+
+  const simulateThreatDetection = async () => {
+    addAlert('⚠️ SATELLITE ALERT: New threat detected at coordinates [18.5°N, 68.0°E]');
+    
+    try {
+      const response = await fetch(`${API_BASE}/threat/detect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          location: [50, 50],
+          start: [0, 0],
+          goal: [99, 99]
+        })
+      });
+      
+      const data = await response.json();
+      
+      if (data.status === 'success') {
+        setTimeout(() => {
+          addAlert('✓ Route automatically recalculated to avoid threat');
+        }, 2000);
+      }
+    } catch (error) {
+      console.error('Threat detection error:', error);
+    }
+  };
+
+  const handleMapClick = (latlng) => {
+    if (!waypointMode) return;
+    
+    if (!customStart) {
+      setCustomStart(latlng);
+      addAlert(`Start point set: [${latlng.lat.toFixed(2)}°N, ${latlng.lng.toFixed(2)}°E]`);
+    } else if (!customGoal) {
+      setCustomGoal(latlng);
+      addAlert(`Goal point set: [${latlng.lat.toFixed(2)}°N, ${latlng.lng.toFixed(2)}°E]`);
+      setWaypointMode(false);
+      // Calculate route with custom waypoints
+      addAlert('🔄 Calculating route...');
+    }
   };
 
   const addAlert = (message) => {
@@ -67,19 +188,19 @@ function App() {
       message,
       timestamp: new Date().toLocaleTimeString(),
     };
-    setAlerts([newAlert, ...alerts].slice(0, 5)); // Keep last 5 alerts
+    setAlerts([newAlert, ...alerts].slice(0, 5));
   };
 
-  const simulateThreatDetection = () => {
-    addAlert('⚠️ SATELLITE ALERT: New threat detected at coordinates [18.5°N, 68.0°E]');
-    setTimeout(() => {
-      addAlert('✓ Route automatically recalculated to avoid threat');
-    }, 2000);
+  const formatCurrency = (amount) => {
+    return new Intl.NumberFormat('en-IN', {
+      style: 'currency',
+      currency: 'INR',
+      maximumFractionDigits: 0
+    }).format(amount);
   };
 
   return (
     <div className="App">
-      {/* Header */}
       <header className="tactical-header">
         <div className="header-content">
           <h1>⚓ JAL-DRISHTI</h1>
@@ -92,26 +213,28 @@ function App() {
       </header>
 
       <div className="dashboard-container">
-        {/* Control Panel */}
         <aside className="control-panel">
           <div className="panel-section">
             <h3>RISK PROFILE</h3>
             <div className="button-group">
               <button
                 className={`risk-btn ${riskProfile === 'fuel-efficient' ? 'active' : ''}`}
-                onClick={() => fetchRoute('fuel-efficient')}
+                onClick={() => fetchRouteFromBackend('fuel-efficient')}
+                disabled={loading}
               >
                 ⚡ FUEL EFFICIENT
               </button>
               <button
                 className={`risk-btn ${riskProfile === 'safety-first' ? 'active' : ''}`}
-                onClick={() => fetchRoute('safety-first')}
+                onClick={() => fetchRouteFromBackend('safety-first')}
+                disabled={loading}
               >
                 🛡️ SAFETY FIRST
               </button>
               <button
                 className={`risk-btn ${riskProfile === 'stealth' ? 'active' : ''}`}
-                onClick={() => fetchRoute('stealth')}
+                onClick={() => fetchRouteFromBackend('stealth')}
+                disabled={loading}
               >
                 🔒 STEALTH MODE
               </button>
@@ -135,6 +258,61 @@ function App() {
             <button className="action-btn" onClick={simulateThreatDetection}>
               🛰️ Simulate Threat Detection
             </button>
+            <button className="action-btn" onClick={compareAllRoutes}>
+              📊 Compare All Routes
+            </button>
+            <button
+              className="action-btn"
+              onClick={() => {
+                setWaypointMode(!waypointMode);
+                setCustomStart(null);
+                setCustomGoal(null);
+                addAlert(waypointMode ? '✓ Waypoint mode disabled' : '📍 Click map to set start point');
+              }}
+            >
+              {waypointMode ? '✓ Custom Waypoints' : '📍 Set Custom Waypoints'}
+            </button>
+          </div>
+
+          <div className="panel-section">
+            <h3>EXPORT</h3>
+            <div className="button-group">
+              <button className="export-btn" onClick={() => exportRoute('gpx')}>
+                📥 Export GPX
+              </button>
+              <button className="export-btn" onClick={() => exportRoute('csv')}>
+                📥 Export CSV
+              </button>
+              <button className="export-btn" onClick={() => exportRoute('kml')}>
+                📥 Export KML
+              </button>
+            </div>
+          </div>
+
+          <div className="panel-section">
+            <h3>PERFORMANCE METRICS</h3>
+            {routeData && (
+              <div className="metrics-grid">
+                <div className="metric-card">
+                  <span className="metric-label">Calc Time</span>
+                  <span className="metric-value">{routeData.calc_time_ms || 0}ms</span>
+                </div>
+                <div className="metric-card">
+                  <span className="metric-label">Distance</span>
+                  <span className="metric-value">{routeData.distance_nm || 0} NM</span>
+                </div>
+                <div className="metric-card">
+                  <span className="metric-label">Est. Time</span>
+                  <span className="metric-value">{routeData.estimated_time_hours || 0}h</span>
+                </div>
+                <div className="metric-card">
+                  <span className="metric-label">Fuel Cost</span>
+                  <span className="metric-value fuel-cost">
+                    {routeData.fuel_cost_inr ? formatCurrency(routeData.fuel_cost_inr) : 'N/A'}
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="panel-section">
@@ -143,22 +321,21 @@ function App() {
               <div className="route-stats">
                 <div className="stat">
                   <span className="stat-label">Waypoints:</span>
-                  <span className="stat-value">{routeData.path.length}</span>
+                  <span className="stat-value">{routeData.waypoints || 0}</span>
                 </div>
                 <div className="stat">
                   <span className="stat-label">Active Threats:</span>
-                  <span className="stat-value">{routeData.threats.length}</span>
+                  <span className="stat-value">{routeData.threats?.length || 0}</span>
                 </div>
                 <div className="stat">
                   <span className="stat-label">Weather Events:</span>
-                  <span className="stat-value">{routeData.storms.length}</span>
+                  <span className="stat-value">{routeData.storms?.length || 0}</span>
                 </div>
               </div>
             )}
           </div>
         </aside>
 
-        {/* Map Container */}
         <main className="map-container">
           {routeData ? (
             <MapContainer
@@ -168,37 +345,63 @@ function App() {
             >
               <TileLayer
                 url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-                attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
+                attribution='&copy; OpenStreetMap contributors &copy; CARTO'
               />
+              <MapClickHandler onMapClick={handleMapClick} />
 
-              {/* Optimal Route */}
-              <Polyline
-                positions={routeData.path}
-                color="#00ff00"
-                weight={3}
-                opacity={0.8}
-              />
+              {/* Main Route */}
+              {routeData.path && (
+                <Polyline
+                  positions={routeData.path}
+                  color="#00ff00"
+                  weight={4}
+                  opacity={0.9}
+                />
+              )}
 
-              {/* Start Marker */}
-              <Marker position={routeData.path[0]}>
-                <Popup>
-                  <strong>START POINT</strong>
-                  <br />
-                  Coordinates: {routeData.path[0].join(', ')}
-                </Popup>
-              </Marker>
+              {/* Comparison Routes */}
+              {showComparison && comparison && comparison.map((route, idx) => (
+                <Polyline
+                  key={idx}
+                  positions={route.path}
+                  color={idx === 0 ? '#ffff00' : idx === 1 ? '#00ffff' : '#ff00ff'}
+                  weight={2}
+                  opacity={0.6}
+                />
+              ))}
 
-              {/* End Marker */}
-              <Marker position={routeData.path[routeData.path.length - 1]}>
-                <Popup>
-                  <strong>DESTINATION</strong>
-                  <br />
-                  Coordinates: {routeData.path[routeData.path.length - 1].join(', ')}
-                </Popup>
-              </Marker>
+              {/* Start/End Markers */}
+              {routeData.path && routeData.path.length > 0 && (
+                <>
+                  <Marker position={routeData.path[0]}>
+                    <Popup>
+                      <strong>START POINT</strong><br />
+                      Coordinates: {routeData.path[0].join(', ')}
+                    </Popup>
+                  </Marker>
+                  <Marker position={routeData.path[routeData.path.length - 1]}>
+                    <Popup>
+                      <strong>DESTINATION</strong><br />
+                      Coordinates: {routeData.path[routeData.path.length - 1].join(', ')}
+                    </Popup>
+                  </Marker>
+                </>
+              )}
+
+              {/* Custom Waypoints */}
+              {customStart && (
+                <Marker position={customStart}>
+                  <Popup>Custom Start Point</Popup>
+                </Marker>
+              )}
+              {customGoal && (
+                <Marker position={customGoal}>
+                  <Popup>Custom Goal Point</Popup>
+                </Marker>
+              )}
 
               {/* Threats */}
-              {showHeatmap && routeData.threats.map((threat, idx) => (
+              {showHeatmap && routeData.threats && routeData.threats.map((threat, idx) => (
                 <Circle
                   key={`threat-${idx}`}
                   center={threat.position}
@@ -210,17 +413,15 @@ function App() {
                   }}
                 >
                   <Popup>
-                    <strong>⚠️ {threat.type}</strong>
-                    <br />
-                    Severity: {threat.severity.toUpperCase()}
-                    <br />
+                    <strong>⚠️ {threat.type}</strong><br />
+                    Severity: {threat.severity.toUpperCase()}<br />
                     Position: {threat.position.join(', ')}
                   </Popup>
                 </Circle>
               ))}
 
-              {/* Weather Storms */}
-              {showHeatmap && routeData.storms.map((storm, idx) => (
+              {/* Storms */}
+              {showHeatmap && routeData.storms && routeData.storms.map((storm, idx) => (
                 <Circle
                   key={`storm-${idx}`}
                   center={storm.position}
@@ -232,10 +433,8 @@ function App() {
                   }}
                 >
                   <Popup>
-                    <strong>🌊 Weather System</strong>
-                    <br />
-                    Intensity: {storm.intensity}
-                    <br />
+                    <strong>🌊 Weather System</strong><br />
+                    Intensity: {storm.intensity}<br />
                     Position: {storm.position.join(', ')}
                   </Popup>
                 </Circle>
@@ -249,7 +448,6 @@ function App() {
           )}
         </main>
 
-        {/* Alert Box */}
         <aside className="alert-panel">
           <h3>🚨 REAL-TIME ALERTS</h3>
           <div className="alert-list">
@@ -264,6 +462,32 @@ function App() {
               <p className="no-alerts">No active alerts</p>
             )}
           </div>
+          
+          {showComparison && comparison && (
+            <div className="comparison-panel">
+              <h3>📊 ROUTE COMPARISON</h3>
+              <table className="comparison-table">
+                <thead>
+                  <tr>
+                    <th>Profile</th>
+                    <th>Distance</th>
+                    <th>Fuel Cost</th>
+                    <th>Time</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {comparison.map((route, idx) => (
+                    <tr key={idx}>
+                      <td>{route.profile}</td>
+                      <td>{route.distance_nm} NM</td>
+                      <td>{formatCurrency(route.fuel_cost_inr)}</td>
+                      <td>{route.estimated_time_hours}h</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </aside>
       </div>
     </div>

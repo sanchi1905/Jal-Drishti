@@ -1,7 +1,7 @@
 import numpy as np
 import matplotlib.pyplot as plt
-from cost_grid import create_initial_grid, add_static_obstacles, add_tactical_heat
-from pathfinder import a_star_search
+from src.cost_grid import create_initial_grid, add_static_obstacles, add_tactical_heat
+from src.pathfinder import a_star_search
 
 def apply_weather_storm(grid, center, radius, intensity):
     """
