@@ -19,27 +19,27 @@ function App() {
   const [alerts, setAlerts] = useState([]);
   const [loading, setLoading] = useState(false);
 
-  // Simulated map center (Indian Ocean region)
-  const mapCenter = [15.0, 75.0];
+  // Map center for Arabian Sea region
+  const mapCenter = [17.5, 67.5];  // Center of the Arabian Sea (10-25°N, 60-75°E)
   
   // Sample route data (in real implementation, this comes from backend)
   const sampleRoute = {
     path: [
-      [15.0, 75.0],
-      [15.5, 75.5],
-      [16.0, 76.0],
-      [16.5, 76.8],
-      [17.0, 77.5],
-      [17.8, 78.0],
-      [18.5, 78.5],
-      [19.0, 79.0],
+      [10.0, 60.0],   // Start: Bottom-left of Arabian Sea
+      [11.5, 61.5],
+      [13.0, 63.0],
+      [15.0, 65.0],
+      [17.0, 67.5],
+      [19.0, 70.0],
+      [21.5, 72.5],
+      [25.0, 75.0],   // End: Top-right of Arabian Sea
     ],
     threats: [
-      { position: [16.2, 76.3], type: 'Rogue Vessel', severity: 'high' },
-      { position: [17.5, 77.8], type: 'Piracy Zone', severity: 'medium' },
+      { position: [14.0, 64.0], type: 'Rogue Vessel', severity: 'high' },
+      { position: [20.0, 71.0], type: 'Piracy Zone', severity: 'medium' },
     ],
     storms: [
-      { position: [16.8, 77.2], radius: 50000, intensity: 'Sea State 6' },
+      { position: [16.5, 67.0], radius: 50000, intensity: 'Sea State 6' },
     ],
   };
 
@@ -71,7 +71,7 @@ function App() {
   };
 
   const simulateThreatDetection = () => {
-    addAlert('⚠️ SATELLITE ALERT: New threat detected at coordinates [17.2, 77.5]');
+    addAlert('⚠️ SATELLITE ALERT: New threat detected at coordinates [18.5°N, 68.0°E]');
     setTimeout(() => {
       addAlert('✓ Route automatically recalculated to avoid threat');
     }, 2000);

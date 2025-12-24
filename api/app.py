@@ -23,11 +23,16 @@ def initialize_grid():
 def grid_coords_to_latlon(row, col, grid_shape):
     """
     Convert grid coordinates to lat/lon for display on map.
-    Maps grid (0,0) -> (8.0, 68.0) and (99,99) -> (20.0, 85.0)
-    Covers Indian Ocean region.
+    Maps grid (0,0) -> (10.0, 60.0) and (99,99) -> (25.0, 75.0)
+    Covers Arabian Sea / Indian Ocean region.
     """
-    lat = 8.0 + (row / grid_shape[0]) * 12.0  # 8°N to 20°N
-    lon = 68.0 + (col / grid_shape[1]) * 17.0  # 68°E to 85°E
+    lat_base = 10.0  # Starting Latitude (Bottom)
+    lng_base = 60.0  # Starting Longitude (Left)
+    lat_scale = 15.0 / grid_shape[0]  # 10°N to 25°N (15 degree range)
+    lng_scale = 15.0 / grid_shape[1]  # 60°E to 75°E (15 degree range)
+    
+    lat = lat_base + (row * lat_scale)
+    lon = lng_base + (col * lng_scale)
     return [lat, lon]
 
 @app.route('/api/initialize', methods=['GET'])
