@@ -5,7 +5,7 @@ import numpy as np
 def a_star_search(grid: np.ndarray, start: Tuple[int, int], goal: Tuple[int, int]) -> Optional[List[Tuple[int, int]]]:
     """
     Modified A* algorithm for Project Jal-Drishti.
-    Calculates path based on cumulative 'Cost Weights'.
+    FIXED: Uses Euclidean distance heuristic for maritime navigation.
     """
     rows, cols = grid.shape
     # Priority queue for A* (cost, current_node)
@@ -26,6 +26,7 @@ def a_star_search(grid: np.ndarray, start: Tuple[int, int], goal: Tuple[int, int
             while current in came_from:
                 path.append(current)
                 current = cast(Tuple[int, int], came_from[current])
+            path.append(start)  # Add start point
             return path[::-1]
 
         # Check all 8 directions (including diagonals for sea travel)
@@ -34,13 +35,16 @@ def a_star_search(grid: np.ndarray, start: Tuple[int, int], goal: Tuple[int, int
             
             if 0 <= neighbor[0] < rows and 0 <= neighbor[1] < cols:
                 # Calculate movement cost: Higher grid value = harder to pass
-                tentative_g_score = g_score[current] + grid[neighbor[0], neighbor[1]]
+                # Add diagonal penalty for accurate distance
+                diagonal_penalty = 1.414 if abs(dx) + abs(dy) == 2 else 1.0
+                tentative_g_score = g_score[current] + (grid[neighbor[0], neighbor[1]] * diagonal_penalty)
 
                 if neighbor not in g_score or tentative_g_score < g_score[neighbor]:
                     came_from[neighbor] = current
                     g_score[neighbor] = tentative_g_score
-                    # Heuristic: Simple straight-line distance to goal
-                    f_score = tentative_g_score + abs(neighbor[0]-goal[0]) + abs(neighbor[1]-goal[1])
+                    # FIXED: Euclidean distance heuristic for maritime navigation
+                    h_score = np.sqrt((neighbor[0]-goal[0])**2 + (neighbor[1]-goal[1])**2)
+                    f_score = tentative_g_score + h_score
                     heapq.heappush(open_set, (f_score, neighbor))
 
     return None # No path found (e.g., blocked by land)

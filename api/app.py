@@ -11,17 +11,18 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 from src.cost_grid import create_initial_grid, add_static_obstacles, add_tactical_heat
 from src.pathfinder import a_star_search
 from src.data_fusion import apply_weather_storm, detect_dynamic_threat
+from src.route_smoother import smooth_route
 
 app = Flask(__name__)
 CORS(app)  # Enable CORS for React frontend
 
-# Global grid state
+# Global grid state - UPGRADED TO 300x300
 current_grid = None
 
 def initialize_grid():
-    """Initialize the tactical cost grid"""
+    """Initialize the tactical cost grid - UPGRADED to 300x300 for accuracy"""
     global current_grid
-    rows, cols = 100, 100
+    rows, cols = 300, 300  # 5km per cell resolution
     current_grid = create_initial_grid(rows, cols)
     current_grid = add_static_obstacles(current_grid)
     current_grid = add_tactical_heat(current_grid)
@@ -93,7 +94,7 @@ def api_initialize():
 
 @app.route('/api/route', methods=['POST'])
 def api_calculate_route():
-    """Calculate optimal route based on risk profile"""
+    """Calculate optimal route based on risk profile - NOW WITH SMOOTH PATHS"""
     global current_grid
     
     start_time = time.time()
@@ -104,14 +105,14 @@ def api_calculate_route():
     data = request.json
     risk_profile = data.get('risk_profile', 'safety-first')
     start = tuple(data.get('start', [0, 0]))
-    goal = tuple(data.get('goal', [99, 99]))
+    goal = tuple(data.get('goal', [299, 299]))  # Updated for 300x300 grid
     
     # Create a copy for route calculation
     route_grid = current_grid.copy()
     
     # Apply weather (simulated)
-    storm_center = (40, 40)
-    route_grid = apply_weather_storm(route_grid, storm_center, 15, 15)
+    storm_center = (120, 120)  # Scaled for 300x300 grid
+    route_grid = apply_weather_storm(route_grid, storm_center, 45, 15)  # Scaled radius
     
     # Apply risk profile modifications
     if risk_profile == 'fuel-efficient':
@@ -119,45 +120,57 @@ def api_calculate_route():
         route_grid = route_grid * 0.7
     elif risk_profile == 'stealth':
         # Avoid high-traffic areas (increase cost of certain zones)
-        route_grid[40:60, 40:60] += 10
+        route_grid[120:180, 120:180] += 10  # Scaled for 300x300
     
-    # Calculate path
+    # Calculate path using improved A*
     path = a_star_search(route_grid, start, goal)
     
     calc_time = (time.time() - start_time) * 1000  # Convert to milliseconds
     
     if path:
-        # Convert to lat/lon coordinates
-        path_latlon = [grid_coords_to_latlon(r, c, route_grid.shape) for r, c in path]
+        # Apply route smoothing for realistic maritime paths
+        path_latlon_smooth = smooth_route(
+            path, 
+            grid_coords_to_latlon, 
+            route_grid.shape,
+            downsample_factor=8,  # Take every 8th point
+            interpolation_points=6  # Smooth interpolation
+        )
+        
+        # Also keep raw path for comparison
+        path_latlon_raw = [grid_coords_to_latlon(r, c, route_grid.shape) for r, c in path]
         
         # Calculate route distance (simplified Haversine)
-        distance_nm = calculate_route_distance(path_latlon)
+        distance_nm = calculate_route_distance(path_latlon_smooth)
         fuel_cost = calculate_fuel_cost(distance_nm, risk_profile)
         
         return jsonify({
             'status': 'success',
-            'path': path_latlon,
-            'waypoints': len(path),
+            'path': path_latlon_smooth,  # SMOOTHED path for display
+            'path_raw': path_latlon_raw[:50],  # Raw A* path (limited for performance)
+            'waypoints': len(path_latlon_smooth),
             'risk_profile': risk_profile,
             'calc_time_ms': round(calc_time, 2),
             'distance_nm': round(distance_nm, 2),
             'fuel_cost_inr': round(fuel_cost, 2),
             'estimated_time_hours': round(distance_nm / 18, 1),  # Assuming 18 knots average
+            'grid_resolution': f'{route_grid.shape[0]}x{route_grid.shape[1]}',
+            'improvements': 'Euclidean heuristic + Route smoothing + Realistic obstacles',
             'threats': [
                 {
-                    'position': grid_coords_to_latlon(35, 45, route_grid.shape),
+                    'position': grid_coords_to_latlon(105, 135, route_grid.shape),
                     'type': 'Rogue Vessel',
                     'severity': 'high'
                 },
                 {
-                    'position': grid_coords_to_latlon(60, 70, route_grid.shape),
+                    'position': grid_coords_to_latlon(180, 210, route_grid.shape),
                     'type': 'Piracy Zone',
                     'severity': 'medium'
                 }
             ],
             'storms': [
                 {
-                    'position': grid_coords_to_latlon(40, 40, route_grid.shape),
+                    'position': grid_coords_to_latlon(120, 120, route_grid.shape),
                     'radius': 50000,
                     'intensity': 'Sea State 6'
                 }
@@ -176,18 +189,19 @@ def api_detect_threat():
     global current_grid
     
     data = request.json
-    threat_location = tuple(data.get('location', [50, 50]))
+    threat_location = tuple(data.get('location', [150, 150]))  # Scaled for 300x300
     
     # Update grid with new threat
-    current_grid = detect_dynamic_threat(current_grid, threat_location, 8, 20)
+    current_grid = detect_dynamic_threat(current_grid, threat_location, 24, 20)  # Scaled radius
     
     # Recalculate route
     start = tuple(data.get('start', [0, 0]))
-    goal = tuple(data.get('goal', [99, 99]))
+    goal = tuple(data.get('goal', [299, 299]))
     path = a_star_search(current_grid, start, goal)
     
     if path:
-        path_latlon = [grid_coords_to_latlon(r, c, current_grid.shape) for r, c in path]
+        # Apply smoothing
+        path_latlon = smooth_route(path, grid_coords_to_latlon, current_grid.shape)
         return jsonify({
             'status': 'success',
             'message': 'Threat detected, route recalculated',
@@ -215,7 +229,7 @@ def health_check():
 
 @app.route('/api/route/compare', methods=['POST'])
 def api_compare_routes():
-    """Compare all three risk profiles"""
+    """Compare all three risk profiles - WITH IMPROVEMENTS"""
     global current_grid
     
     if current_grid is None:
@@ -223,7 +237,7 @@ def api_compare_routes():
     
     data = request.json
     start = tuple(data.get('start', [0, 0]))
-    goal = tuple(data.get('goal', [99, 99]))
+    goal = tuple(data.get('goal', [299, 299]))
     
     profiles = ['fuel-efficient', 'safety-first', 'stealth']
     comparison = []
@@ -231,25 +245,25 @@ def api_compare_routes():
     for profile in profiles:
         start_time = time.time()
         route_grid = current_grid.copy()
-        route_grid = apply_weather_storm(route_grid, (40, 40), 15, 15)
+        route_grid = apply_weather_storm(route_grid, (120, 120), 45, 15)
         
         if profile == 'fuel-efficient':
             route_grid = route_grid * 0.7
         elif profile == 'stealth':
-            route_grid[40:60, 40:60] += 10
+            route_grid[120:180, 120:180] += 10
         
         path = a_star_search(route_grid, start, goal)
         calc_time = (time.time() - start_time) * 1000
         
         if path:
-            path_latlon = [grid_coords_to_latlon(r, c, route_grid.shape) for r, c in path]
+            path_latlon = smooth_route(path, grid_coords_to_latlon, route_grid.shape)
             distance_nm = calculate_route_distance(path_latlon)
             fuel_cost = calculate_fuel_cost(distance_nm, profile)
             
             comparison.append({
                 'profile': profile,
                 'path': path_latlon,
-                'waypoints': len(path),
+                'waypoints': len(path_latlon),
                 'distance_nm': round(distance_nm, 2),
                 'fuel_cost_inr': round(fuel_cost, 2),
                 'estimated_time_hours': round(distance_nm / 18, 1),
@@ -258,7 +272,8 @@ def api_compare_routes():
     
     return jsonify({
         'status': 'success',
-        'routes': comparison
+        'routes': comparison,
+        'improvements': 'Euclidean A* + Route Smoothing + 300x300 Grid'
     })
 
 @app.route('/api/route/export', methods=['POST'])
