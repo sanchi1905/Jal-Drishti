@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 
 from src.cost_grid import create_initial_grid, add_static_obstacles, add_tactical_heat
 from src.pathfinder import a_star_search
-from src.data_fusion import apply_weather_storm, detect_dynamic_threat
+from src.data_fusion import apply_live_weather, get_live_weather_data, detect_dynamic_threat
 from src.route_smoother import smooth_route
 
 app = Flask(__name__)
@@ -18,6 +18,8 @@ CORS(app)  # Enable CORS for React frontend
 
 # Global grid state - UPGRADED TO 300x300
 current_grid = None
+weather_data_cache = None
+weather_data_timestamp = 0
 
 def initialize_grid():
     """Initialize the tactical cost grid - UPGRADED to 300x300 for accuracy"""
@@ -28,20 +30,52 @@ def initialize_grid():
     current_grid = add_tactical_heat(current_grid)
     return current_grid
 
+def get_cached_weather_data():
+    """Fetch weather data, with caching to avoid excessive API calls."""
+    global weather_data_cache, weather_data_timestamp
+    
+    # Cache for 10 minutes
+    if time.time() - weather_data_timestamp > 600:
+        weather_data_cache = get_live_weather_data()
+        weather_data_timestamp = time.time()
+    
+    return weather_data_cache
+
 def grid_coords_to_latlon(row, col, grid_shape):
     """
     Convert grid coordinates to lat/lon for display on map.
-    Maps grid (0,0) -> (10.0, 60.0) and (99,99) -> (25.0, 75.0)
+    Maps grid (0,0) -> (10.0, 60.0) and (299,299) -> (25.0, 75.0)
     Covers Arabian Sea / Indian Ocean region.
     """
-    lat_base = 10.0  # Starting Latitude (Bottom)
-    lng_base = 60.0  # Starting Longitude (Left)
-    lat_scale = 15.0 / grid_shape[0]  # 10°N to 25°N (15 degree range)
-    lng_scale = 15.0 / grid_shape[1]  # 60°E to 75°E (15 degree range)
+    lat_base = 10.0
+    lon_base = 60.0
+    lat_range = 15.0
+    lon_range = 15.0
     
-    lat = lat_base + (row * lat_scale)
-    lon = lng_base + (col * lng_scale)
+    lat = lat_base + (row / grid_shape[0]) * lat_range
+    lon = lon_base + (col / grid_shape[1]) * lon_range
     return [lat, lon]
+
+def latLonToGrid(latlon):
+    """
+    Convert lat/lon coordinates to grid coordinates.
+    Inverse of grid_coords_to_latlon.
+    """
+    lat_base = 10.0
+    lon_base = 60.0
+    lat_range = 15.0
+    lon_range = 15.0
+    grid_size = 300
+    
+    lat, lon = latlon
+    row = int(((lat - lat_base) / lat_range) * grid_size)
+    col = int(((lon - lon_base) / lon_range) * grid_size)
+    
+    # Clamp to grid bounds
+    row = max(0, min(row, grid_size - 1))
+    col = max(0, min(col, grid_size - 1))
+    
+    return (row, col)
 
 def calculate_route_distance(path_latlon):
     """Calculate total route distance in nautical miles using Haversine formula"""
@@ -94,7 +128,7 @@ def api_initialize():
 
 @app.route('/api/route', methods=['POST'])
 def api_calculate_route():
-    """Calculate optimal route based on risk profile - NOW WITH SMOOTH PATHS"""
+    """Calculate optimal route based on risk profile - NOW WITH LIVE WEATHER"""
     global current_grid
     
     start_time = time.time()
@@ -104,77 +138,68 @@ def api_calculate_route():
     
     data = request.json
     risk_profile = data.get('risk_profile', 'safety-first')
-    start = tuple(data.get('start', [0, 0]))
-    goal = tuple(data.get('goal', [299, 299]))  # Updated for 300x300 grid
+    # Default route: Mumbai to Muscat (Arabian Sea) - in water
+    start = tuple(data.get('start', [60, 80]))  # ~14°N, 64°E (off Mumbai coast)
+    goal = tuple(data.get('goal', [240, 180]))  # ~22°N, 69°E (near Muscat)
     
     # Create a copy for route calculation
     route_grid = current_grid.copy()
     
-    # Apply weather (simulated)
-    storm_center = (120, 120)  # Scaled for 300x300 grid
-    route_grid = apply_weather_storm(route_grid, storm_center, 45, 15)  # Scaled radius
+    # Fetch and apply live weather data
+    weather_data = get_cached_weather_data()
+    route_grid = apply_live_weather(route_grid, weather_data)
     
     # Apply risk profile modifications
     if risk_profile == 'fuel-efficient':
-        # Minimize distance, accept higher risk
         route_grid = route_grid * 0.7
     elif risk_profile == 'stealth':
-        # Avoid high-traffic areas (increase cost of certain zones)
-        route_grid[120:180, 120:180] += 10  # Scaled for 300x300
+        route_grid[120:180, 120:180] += 10
     
     # Calculate path using improved A*
     path = a_star_search(route_grid, start, goal)
     
-    calc_time = (time.time() - start_time) * 1000  # Convert to milliseconds
+    calc_time = (time.time() - start_time) * 1000
     
     if path:
-        # Apply route smoothing for realistic maritime paths
         path_latlon_smooth = smooth_route(
-            path, 
-            grid_coords_to_latlon, 
-            route_grid.shape,
-            downsample_factor=8,  # Take every 8th point
-            interpolation_points=6  # Smooth interpolation
+            path, grid_coords_to_latlon, route_grid.shape,
+            downsample_factor=8, interpolation_points=6
         )
-        
-        # Also keep raw path for comparison
         path_latlon_raw = [grid_coords_to_latlon(r, c, route_grid.shape) for r, c in path]
         
-        # Calculate route distance (simplified Haversine)
         distance_nm = calculate_route_distance(path_latlon_smooth)
         fuel_cost = calculate_fuel_cost(distance_nm, risk_profile)
         
+        # Find heaviest storm spot for visualization
+        storms_for_display = []
+        if weather_data is not None:
+            max_wave_idx = np.unravel_index(np.argmax(weather_data), weather_data.shape)
+            # Convert 10x10 grid index to 300x300 grid index
+            storm_center_row = int(max_wave_idx[0] * 30)
+            storm_center_col = int(max_wave_idx[1] * 30)
+            storms_for_display.append({
+                'position': grid_coords_to_latlon(storm_center_row, storm_center_col, route_grid.shape),
+                'radius': 50000,
+                'intensity': f'{weather_data.max()}m waves'
+            })
+
         return jsonify({
             'status': 'success',
-            'path': path_latlon_smooth,  # SMOOTHED path for display
-            'path_raw': path_latlon_raw[:50],  # Raw A* path (limited for performance)
+            'path': path_latlon_smooth,
+            'path_raw': path_latlon_raw[:50],
             'waypoints': len(path_latlon_smooth),
             'risk_profile': risk_profile,
             'calc_time_ms': round(calc_time, 2),
             'distance_nm': round(distance_nm, 2),
             'fuel_cost_inr': round(fuel_cost, 2),
-            'estimated_time_hours': round(distance_nm / 18, 1),  # Assuming 18 knots average
+            'estimated_time_hours': round(distance_nm / 18, 1),
             'grid_resolution': f'{route_grid.shape[0]}x{route_grid.shape[1]}',
-            'improvements': 'Euclidean heuristic + Route smoothing + Realistic obstacles',
+            'improvements': 'Live Weather + Euclidean A* + Route Smoothing',
             'threats': [
-                {
-                    'position': grid_coords_to_latlon(105, 135, route_grid.shape),
-                    'type': 'Rogue Vessel',
-                    'severity': 'high'
-                },
-                {
-                    'position': grid_coords_to_latlon(180, 210, route_grid.shape),
-                    'type': 'Piracy Zone',
-                    'severity': 'medium'
-                }
+                {'position': grid_coords_to_latlon(105, 135, route_grid.shape), 'type': 'Rogue Vessel', 'severity': 'high'},
+                {'position': grid_coords_to_latlon(180, 210, route_grid.shape), 'type': 'Piracy Zone', 'severity': 'medium'}
             ],
-            'storms': [
-                {
-                    'position': grid_coords_to_latlon(120, 120, route_grid.shape),
-                    'radius': 50000,
-                    'intensity': 'Sea State 6'
-                }
-            ]
+            'storms': storms_for_display
         })
     else:
         return jsonify({
@@ -189,18 +214,21 @@ def api_detect_threat():
     global current_grid
     
     data = request.json
-    threat_location = tuple(data.get('location', [150, 150]))  # Scaled for 300x300
+    threat_location = tuple(data.get('location', [150, 150]))
     
-    # Update grid with new threat
-    current_grid = detect_dynamic_threat(current_grid, threat_location, 24, 20)  # Scaled radius
+    current_grid = detect_dynamic_threat(current_grid, threat_location, 24, 20)
     
-    # Recalculate route
     start = tuple(data.get('start', [0, 0]))
     goal = tuple(data.get('goal', [299, 299]))
-    path = a_star_search(current_grid, start, goal)
+    
+    # Recalculate route using the modified main grid
+    route_grid = current_grid.copy()
+    weather_data = get_cached_weather_data()
+    route_grid = apply_live_weather(route_grid, weather_data)
+    
+    path = a_star_search(route_grid, start, goal)
     
     if path:
-        # Apply smoothing
         path_latlon = smooth_route(path, grid_coords_to_latlon, current_grid.shape)
         return jsonify({
             'status': 'success',
@@ -218,18 +246,95 @@ def api_detect_threat():
             'message': 'Unable to find alternate route'
         }), 404
 
+@app.route('/api/route/custom', methods=['POST'])
+def api_calculate_custom_route():
+    """Calculate optimal route based on custom start and goal"""
+    global current_grid
+    
+    start_time = time.time()
+    
+    if current_grid is None:
+        current_grid = initialize_grid()
+    
+    data = request.json
+    start_latlon = data.get('start')
+    goal_latlon = data.get('goal')
+    
+    start = latLonToGrid(start_latlon)
+    goal = latLonToGrid(goal_latlon)
+    
+    # Create a copy for route calculation
+    route_grid = current_grid.copy()
+    
+    # Fetch and apply live weather data
+    weather_data = get_cached_weather_data()
+    route_grid = apply_live_weather(route_grid, weather_data)
+    
+    # Calculate path using improved A*
+    path = a_star_search(route_grid, start, goal)
+    
+    calc_time = (time.time() - start_time) * 1000
+    
+    if path:
+        path_latlon_smooth = smooth_route(
+            path, grid_coords_to_latlon, route_grid.shape,
+            downsample_factor=8, interpolation_points=6
+        )
+        path_latlon_raw = [grid_coords_to_latlon(r, c, route_grid.shape) for r, c in path]
+        
+        distance_nm = calculate_route_distance(path_latlon_smooth)
+        fuel_cost = calculate_fuel_cost(distance_nm, 'safety-first') # Assuming default profile for custom routes
+        
+        # Find heaviest storm spot for visualization
+        storms_for_display = []
+        if weather_data is not None:
+            max_wave_idx = np.unravel_index(np.argmax(weather_data), weather_data.shape)
+            # Convert 10x10 grid index to 300x300 grid index
+            storm_center_row = int(max_wave_idx[0] * 30)
+            storm_center_col = int(max_wave_idx[1] * 30)
+            storms_for_display.append({
+                'position': grid_coords_to_latlon(storm_center_row, storm_center_col, route_grid.shape),
+                'radius': 50000,
+                'intensity': f'{weather_data.max()}m waves'
+            })
+
+        return jsonify({
+            'status': 'success',
+            'path': path_latlon_smooth,
+            'path_raw': path_latlon_raw[:50],
+            'waypoints': len(path_latlon_smooth),
+            'risk_profile': 'custom',
+            'calc_time_ms': round(calc_time, 2),
+            'distance_nm': round(distance_nm, 2),
+            'fuel_cost_inr': round(fuel_cost, 2),
+            'estimated_time_hours': round(distance_nm / 18, 1),
+            'grid_resolution': f'{route_grid.shape[0]}x{route_grid.shape[1]}',
+            'improvements': 'Live Weather + Euclidean A* + Route Smoothing',
+            'threats': [
+                {'position': grid_coords_to_latlon(105, 135, route_grid.shape), 'type': 'Rogue Vessel', 'severity': 'high'},
+                {'position': grid_coords_to_latlon(180, 210, route_grid.shape), 'type': 'Piracy Zone', 'severity': 'medium'}
+            ],
+            'storms': storms_for_display
+        })
+    else:
+        return jsonify({
+            'status': 'error',
+            'message': 'No path found',
+            'calc_time_ms': round(calc_time, 2)
+        }), 404
+
 @app.route('/api/health', methods=['GET'])
 def health_check():
     """Health check endpoint"""
     return jsonify({
         'status': 'operational',
         'service': 'Jal-Drishti Backend API',
-        'version': '1.0.0'
+        'version': '1.1.0-live-weather'
     })
 
 @app.route('/api/route/compare', methods=['POST'])
 def api_compare_routes():
-    """Compare all three risk profiles - WITH IMPROVEMENTS"""
+    """Compare all three risk profiles - NOW WITH LIVE WEATHER"""
     global current_grid
     
     if current_grid is None:
@@ -242,10 +347,12 @@ def api_compare_routes():
     profiles = ['fuel-efficient', 'safety-first', 'stealth']
     comparison = []
     
+    weather_data = get_cached_weather_data()
+    
     for profile in profiles:
         start_time = time.time()
         route_grid = current_grid.copy()
-        route_grid = apply_weather_storm(route_grid, (120, 120), 45, 15)
+        route_grid = apply_live_weather(route_grid, weather_data)
         
         if profile == 'fuel-efficient':
             route_grid = route_grid * 0.7
@@ -273,7 +380,7 @@ def api_compare_routes():
     return jsonify({
         'status': 'success',
         'routes': comparison,
-        'improvements': 'Euclidean A* + Route Smoothing + 300x300 Grid'
+        'improvements': 'Live Weather + Euclidean A* + 300x300 Grid'
     })
 
 @app.route('/api/route/export', methods=['POST'])
@@ -337,5 +444,6 @@ def generate_kml(path):
 
 if __name__ == '__main__':
     print("🚢 Jal-Drishti Backend API Starting...")
+    print("✨ Now with live weather integration!")
     print("📍 API will be available at: http://localhost:5000")
     app.run(debug=True, host='0.0.0.0', port=5000)

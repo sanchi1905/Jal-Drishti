@@ -1,7 +1,9 @@
 Flask==3.0.0
 flask-cors==4.0.0
-numpy==2.4.0
-pandas==2.3.3
-geopandas==1.1.2
-matplotlib==3.10.8
-shapely==2.1.2
+numpy
+pandas
+geopandas
+matplotlib
+shapely
+requests
+scipy

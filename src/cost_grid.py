@@ -21,9 +21,11 @@ def add_static_obstacles(grid: np.ndarray):
     # INDIAN WEST COAST (Gujarat to Kerala)
     # Approximate coastline from 10°N to 25°N along 72-77°E
     indian_coast_lon_start = int((72 - 60) / 15 * cols)  # ~160
-    indian_coast_lon_end = int((77 - 60) / 15 * cols)    # ~226
+
     
     # Gujarat coast (22-25°N)
+
+
     grid[int((22-10)/15*rows):rows, indian_coast_lon_start:] = 999
     
     # Maharashtra-Goa coast (15-22°N)

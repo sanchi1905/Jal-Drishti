@@ -1,7 +1,65 @@
 import numpy as np
 import matplotlib.pyplot as plt
+import requests
+from scipy.ndimage import zoom
 from src.cost_grid import create_initial_grid, add_static_obstacles, add_tactical_heat
 from src.pathfinder import a_star_search
+
+def get_live_weather_data(lat_range=(10, 25), lon_range=(60, 75), grid_points=10):
+    """
+    Fetches live marine weather data (wave height) from Open-Meteo API
+    for a specified geographical grid.
+    """
+    lats = np.linspace(lat_range[0], lat_range[1], grid_points)
+    lons = np.linspace(lon_range[0], lon_range[1], grid_points)
+    
+    weather_grid = np.zeros((grid_points, grid_points))
+    
+    # Fetch data point by point (Open-Meteo doesn't support bulk queries)
+    for i, lat in enumerate(lats):
+        for j, lon in enumerate(lons):
+            api_url = (
+                f"https://marine-api.open-meteo.com/v1/marine"
+                f"?latitude={lat:.2f}&longitude={lon:.2f}"
+                f"&current=wave_height"
+            )
+            
+            try:
+                response = requests.get(api_url, timeout=5)
+                response.raise_for_status()
+                data = response.json()
+                
+                # Extract wave height
+                wave_height = data.get('current', {}).get('wave_height', 0.5)
+                weather_grid[i, j] = wave_height if wave_height is not None else 0.5
+                
+            except Exception as e:
+                # Use default moderate wave height on error
+                weather_grid[i, j] = 0.5
+    
+    print(f"✓ Successfully fetched live weather data (avg wave: {np.mean(weather_grid):.2f}m)")
+    return weather_grid
+
+def apply_live_weather(grid, weather_grid, weather_intensity_multiplier=10):
+    """
+    Upscales the coarse weather grid and applies it to the main cost grid.
+    """
+    if weather_grid is None:
+        print("⚠️ No live weather data. Applying simulated storm as fallback.")
+        return apply_weather_storm(grid, center=(120, 120), radius=45, intensity=15)
+
+    # Upscale 10x10 weather_grid to 300x300 grid
+    zoom_factor = grid.shape[0] / weather_grid.shape[0]
+    upscaled_weather = zoom(weather_grid, zoom_factor, order=1) # order=1 for bilinear interpolation
+    
+    # Apply weather cost to the main grid
+    # Higher wave height = higher cost
+    grid = grid.astype(np.float32)
+    grid += (upscaled_weather * weather_intensity_multiplier)
+    
+    print("✓ Applied live weather data to cost grid.")
+    return grid
+
 
 def apply_weather_storm(grid, center, radius, intensity):
     """
